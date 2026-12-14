@@ -1,7 +1,7 @@
 use anyhow::Result;
 use esp_idf_svc::hal::delay::FreeRtos;
 use esp_idf_svc::hal::rmt::config::TransmitConfig;
-use esp_idf_svc::hal::rmt::encoder::CopyEncoder;
+use esp_idf_svc::hal::rmt::encoder::{self, CopyEncoder};
 use esp_idf_svc::hal::rmt::{PinState, Pulse, PulseTicks, Symbol, TxChannelDriver};
 use std::time::{Duration, Instant};
 
@@ -27,7 +27,7 @@ impl<'a> Beamer<'a> {
     // Beamer einschalten:
     pub fn turn_on(&mut self) -> Result<()> {
         self.check_blocked()?;
-        self.send_nec(IR_DATA_BEAMER)?;
+        self.send_nec(IR_DATA_BEAMER, 3)?;
         self.blocked_until = Some(Instant::now() + Duration::from_secs(30));
         Ok(())
     }
@@ -35,16 +35,18 @@ impl<'a> Beamer<'a> {
     // Beamer ausschalten:
     pub fn turn_off(&mut self) -> Result<()> {
         self.check_blocked()?;
-        self.send_nec(IR_DATA_BEAMER)?;
+        self.send_nec(IR_DATA_BEAMER, 3)?;
         FreeRtos::delay_ms(2000);
-        self.send_nec(IR_DATA_BEAMER)?;
+        self.send_nec(IR_DATA_BEAMER, 3)?;
         self.blocked_until = Some(Instant::now() + Duration::from_secs(5));
         Ok(())
     }
 
     // Hilfsfunktion senden der Signale
-    fn send_nec(&mut self, command: u32) -> Result<()> {
-        let mut symbols = Vec::with_capacity(34);
+    fn send_nec(&mut self, command: u32, repeats: usize) -> Result<()> {
+        let mut encoder = CopyEncoder::new()?;
+        let tx_config = TransmitConfig::default();
+        let mut symbols = Vec::with_capacity(34 + repeats * 2);
 
         symbols.push(Symbol::new(
             Pulse::new(PinState::High, PulseTicks::new(9000)?),
@@ -70,16 +72,31 @@ impl<'a> Beamer<'a> {
             Pulse::new(PinState::Low, PulseTicks::new(1000)?),
         ));
 
-        // 1. Einen CopyEncoder erstellen
-        let mut encoder = CopyEncoder::new()?;
-
-        // 2. Standard-Übertragungseinstellungen (kein Loop, etc.)
-        let tx_config = TransmitConfig::default();
-
-        // 3. Die drei Parameter übergeben
         self.tx_driver
             .send_and_wait(&mut encoder, &symbols, &tx_config)?;
 
+        if repeats > 0 {
+            let repeat_symbol = [
+                Symbol::new(
+                    Pulse::new(PinState::High, PulseTicks::new(9000)?),
+                    Pulse::new(PinState::Low, PulseTicks::new(2250)?),
+                ),
+                Symbol::new(
+                    Pulse::new(PinState::High, PulseTicks::new(9000)?),
+                    Pulse::new(PinState::Low, PulseTicks::new(1000)?),
+                ),
+            ];
+
+            FreeRtos::delay_ms(40);
+
+            for i in 0..repeats {
+                self.tx_driver
+                    .send_and_wait(&mut encoder, &repeat_symbol, &tx_config)?;
+                if i + 1 < repeats {
+                    FreeRtos::delay_ms(96);
+                }
+            }
+        }
         Ok(())
     }
 
